@@ -49,24 +49,7 @@
     <p class="px-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">알림 문구는 복사하여 문자·카카오톡으로 직접 전달할 수 있습니다. 자동 발송은 연락처와 발송 서비스가 연결된 뒤 추가할 수 있습니다.</p>
   </main>
   <div id="detailModal" class="hidden fixed inset-0 z-50 bg-slate-950/70 p-3 sm:p-6 flex items-center justify-center"><div class="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl bg-white dark:bg-[#131C31] text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 p-5 shadow-2xl"><div class="flex items-start justify-between gap-3"><div><p id="detailGrade" class="text-xs font-bold text-indigo-600 dark:text-indigo-400"></p><h2 id="detailName" class="text-xl font-black"></h2><p id="detailMeta" class="mt-1 text-xs text-slate-500 dark:text-slate-400"></p></div><button id="closeModal" class="rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-1 text-xl">×</button></div><div id="detailItems" class="mt-4 space-y-2"></div><div class="mt-4 space-y-2"><textarea id="messageText" rows="3" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-sm"></textarea><button id="copyMessage" class="w-full rounded-xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-500">안내 문구 복사</button><p id="copyStatus" class="text-center text-xs text-emerald-700 dark:text-emerald-400"></p></div></div></div>
-  <script type="module">
-    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
-    import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
-    import { initializeFirestore, doc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
-
-    const firebaseConfig = {
-      apiKey: 'AIzaSyDJDQCw0b8K99E1m03YvvaTh_d549nkYrY',
-      authDomain: 'seattlegi.firebaseapp.com',
-      projectId: 'seattlegi',
-      storageBucket: 'seattlegi.firebasestorage.app',
-      messagingSenderId: '235459471260',
-      appId: '1:235459471260:web:68c88e054969e020330a59'
-    };
-    const app = initializeApp(firebaseConfig, 'sea-homework-missing');
-    const auth = getAuth(app);
-    const db = initializeFirestore(app, { experimentalForceLongPolling: true, useFetchStreams: false });
-    signInAnonymously(auth).catch(() => {});
-
+  <script>
     const el = id => document.getElementById(id);
 
     function applyTheme(isDark) {
@@ -103,28 +86,8 @@
     function isSecondary(grade){ return grade.startsWith('중') || grade.startsWith('고'); }
     function timeIsPastDeadline(dateStr){ if(dateStr<localDateKey(new Date())) return true; if(dateStr>localDateKey(new Date())) return false; const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',hourCycle:'h23'}).format(new Date()));return hour>=23; }
     function setSync(label, cls){ el('syncBadge').textContent=label; el('syncBadge').className=`rounded-full border px-3 py-1.5 text-xs font-bold ${cls}`; }
-    function setRoster(data){ const normalized={}; grades.forEach(g=>normalized[g]=Array.isArray(data?.[g])?data[g]:[]); state.roster=normalized; fillGradeFilter(); subscribeStudentData(); render(); }
+    function setRoster(data, subscribeFn){ const normalized={}; grades.forEach(g=>normalized[g]=Array.isArray(data?.[g])?data[g]:[]); state.roster=normalized; fillGradeFilter(); if(typeof subscribeFn==='function')subscribeFn(); render(); }
     function stopStudentListeners(){ state.listeners.forEach(unsub=>{ try{unsub();}catch(e){} }); state.listeners=[]; }
-    function subscribeStudentData(){
-      stopStudentListeners(); state.assignments={}; state.progress={}; state.self={};
-      const selected=state.selectedDate, sat=weekSatKey(selected), dow=new Date(`${selected}T12:00:00Z`).getUTCDay(), dayKey=dayKeys[(dow+1)%7];
-      const classes=grades.filter(g=>state.roster[g].length);
-      classes.forEach(grade=>{
-        const students=state.roster[grade];
-        if(!isSecondary(grade)){
-          const assignmentRef=doc(db,'assignments',`${grade}_${sat}`);
-          state.listeners.push(onSnapshot(assignmentRef,snap=>{state.assignments[grade]=snap.exists()?(snap.data()[dayKey]||[]):[]; render();},()=>setSync('동기화 오류','bg-rose-100 border-rose-300 text-rose-700')));
-        }
-        students.forEach(student=>{
-          const collection=isSecondary(grade)?'selfHomework':'progress';
-          const ref=doc(db,collection,`${grade}_${student}_${sat}`);
-          state.listeners.push(onSnapshot(ref,snap=>{const key=`${grade}|${student}`;state[isSecondary(grade)?'self':'progress'][key]=snap.exists()?snap.data():{};render();},()=>setSync('동기화 오류','bg-rose-100 border-rose-300 text-rose-700')));
-        });
-      });
-      const recordRef=doc(db,'homeworkNonCompliance',selected);
-      state.listeners.push(onSnapshot(recordRef,snap=>{const data=snap.exists()?snap.data():{};state.records=(data&&typeof data.students==='object'&&data.students!==null)?data.students:{};state.finalized=data.finalized===true;render();},()=>{}));
-      setSync('Firebase 실시간 연결','bg-emerald-100 border-emerald-300 text-emerald-800');
-    }
     function getHomework(grade,student){
       const key=`${grade}|${student}`;
       if(isSecondary(grade)){
@@ -165,10 +128,61 @@
       el('copyStatus').textContent='';el('detailModal').classList.remove('hidden');
     }
     function fillGradeFilter(){const select=el('gradeFilter'),keep=select.value;select.innerHTML='<option value="all">전체 학년</option>'+grades.map(g=>`<option value="${g}">${g}</option>`).join('');select.value=keep||'all';}
-    function setDate(value){state.selectedDate=value;el('datePicker').value=value;subscribeStudentData();}
+    let subscribeStudentDataFn = () => render();
+    function setDate(value){state.selectedDate=value;el('datePicker').value=value;subscribeStudentDataFn();}
     el('datePicker').value=state.selectedDate;el('datePicker').addEventListener('change',e=>setDate(e.target.value||localDateKey(new Date())));el('todayBtn').addEventListener('click',()=>setDate(localDateKey(new Date())));el('gradeFilter').addEventListener('change',render);el('closeModal').addEventListener('click',()=>el('detailModal').classList.add('hidden'));el('detailModal').addEventListener('click',e=>{if(e.target===el('detailModal'))el('detailModal').classList.add('hidden');});el('copyMessage').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(el('messageText').value);el('copyStatus').textContent='안내 문구를 복사했습니다.';}catch(e){el('messageText').select();document.execCommand('copy');el('copyStatus').textContent='안내 문구를 복사했습니다.';}});
-    onSnapshot(doc(db,'settings','classData'),snap=>setRoster(snap.exists()?snap.data():initialRoster),()=>{setSync('명단 동기화 오류','bg-rose-100 border-rose-300 text-rose-700');setRoster(initialRoster);});
+    fillGradeFilter();
+    render();
     setInterval(()=>{const today=localDateKey(new Date());if(today!==state.selectedDate)setDate(today);else render();},30000);
+
+    (async function initFirebaseSafely() {
+      try {
+        const [{ initializeApp }, { getAuth, signInAnonymously }, { initializeFirestore, doc, onSnapshot }] = await Promise.all([
+          import('https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js'),
+          import('https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js'),
+          import('https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js')
+        ]);
+        const firebaseConfig = {
+          apiKey: 'AIzaSyDJDQCw0b8K99E1m03YvvaTh_d549nkYrY',
+          authDomain: 'seattlegi.firebaseapp.com',
+          projectId: 'seattlegi',
+          storageBucket: 'seattlegi.firebasestorage.app',
+          messagingSenderId: '235459471260',
+          appId: '1:235459471260:web:68c88e054969e020330a59'
+        };
+        const app = initializeApp(firebaseConfig, 'sea-homework-missing');
+        const auth = getAuth(app);
+        const db = initializeFirestore(app, { experimentalForceLongPolling: true, useFetchStreams: false });
+        signInAnonymously(auth).catch(() => {});
+
+        function subscribeStudentData() {
+          stopStudentListeners(); state.assignments={}; state.progress={}; state.self={};
+          const selected=state.selectedDate, sat=weekSatKey(selected), dow=new Date(`${selected}T12:00:00Z`).getUTCDay(), dayKey=dayKeys[(dow+1)%7];
+          const classes=grades.filter(g=>state.roster[g].length);
+          classes.forEach(grade=>{
+            const students=state.roster[grade];
+            if(!isSecondary(grade)){
+              const assignmentRef=doc(db,'assignments',`${grade}_${sat}`);
+              state.listeners.push(onSnapshot(assignmentRef,snap=>{state.assignments[grade]=snap.exists()?(snap.data()[dayKey]||[]):[]; render();},()=>setSync('동기화 오류','bg-rose-100 border-rose-300 text-rose-700')));
+            }
+            students.forEach(student=>{
+              const collection=isSecondary(grade)?'selfHomework':'progress';
+              const ref=doc(db,collection,`${grade}_${student}_${sat}`);
+              state.listeners.push(onSnapshot(ref,snap=>{const key=`${grade}|${student}`;state[isSecondary(grade)?'self':'progress'][key]=snap.exists()?snap.data():{};render();},()=>setSync('동기화 오류','bg-rose-100 border-rose-300 text-rose-700')));
+            });
+          });
+          const recordRef=doc(db,'homeworkNonCompliance',selected);
+          state.listeners.push(onSnapshot(recordRef,snap=>{const data=snap.exists()?snap.data():{};state.records=(data&&typeof data.students==='object'&&data.students!==null)?data.students:{};state.finalized=data.finalized===true;render();},()=>{}));
+          setSync('Firebase 실시간 연결','bg-emerald-100 border-emerald-300 text-emerald-800');
+        }
+        subscribeStudentDataFn = subscribeStudentData;
+
+        onSnapshot(doc(db,'settings','classData'),snap=>setRoster(snap.exists()?snap.data():initialRoster,subscribeStudentData),()=>{setSync('명단 동기화 오류','bg-rose-100 border-rose-300 text-rose-700');setRoster(initialRoster,subscribeStudentData);});
+      } catch (err) {
+        console.warn('Firebase 모듈 로드 실패 (HTML 응답 또는 네트워크 차단):', err);
+        setSync('오프라인/대기 모드','bg-slate-200 border-slate-300 text-slate-700');
+      }
+    })();
   </script>
 </body>
 </html>
