@@ -40,7 +40,7 @@
       <div class="rounded-2xl bg-white dark:bg-[#131C31] p-4 shadow-sm border border-slate-200 dark:border-slate-800"><p class="text-xs font-bold text-slate-500 dark:text-slate-400">미이행 학생</p><p class="mt-2"><strong id="missCount" class="text-2xl font-black text-rose-600 dark:text-rose-400">—</strong><span class="ml-2 text-xs text-slate-500 dark:text-slate-400">명</span></p></div>
     </section>
     <section class="rounded-2xl border border-indigo-100 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/40 p-4 sm:p-5">
-      <div class="flex gap-3"><span class="text-xl">ℹ️</span><div class="space-y-1 text-xs leading-relaxed text-indigo-950 dark:text-indigo-200"><p class="font-extrabold">판정 기준</p><p>초등부는 오늘 배정된 숙제 중 완료 표시가 하나도 없는 학생, 중·고등부는 주간 숙제 항목에 완료 표시가 하나도 없는 학생을 미이행 대상으로 기록합니다. 기록은 11시 이후 확정되며, 그 전에 열면 현재 상태를 미리 볼 수 있습니다.</p><p class="text-indigo-800 dark:text-indigo-300">학생별 상세 버튼에서 숙제 내용과 완료 상태를 확인하고 이행 안내 문구를 복사할 수 있습니다.</p></div></div>
+      <div class="flex gap-3"><span class="text-xl">ℹ️</span><div class="space-y-1 text-xs leading-relaxed text-indigo-950 dark:text-indigo-200"><p class="font-extrabold">판정 기준</p><p><code>homeworkNonCompliance/{날짜}</code>에 기록된 미이행 명단을 우선 표시하며, 명단/숙제 데이터가 함께 있는 경우 상세 항목과 완료 상태를 함께 보여줍니다.</p><p class="text-indigo-800 dark:text-indigo-300">학생별 상세 버튼에서 숙제 내용과 완료 상태를 확인하고 이행 안내 문구를 복사할 수 있습니다.</p></div></div>
     </section>
     <section class="rounded-2xl bg-white dark:bg-[#131C31] p-4 sm:p-6 shadow-sm border border-slate-200 dark:border-slate-800">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4"><div><h2 class="font-black text-lg text-slate-900 dark:text-white">미이행 학생 목록</h2><p id="listCaption" class="mt-1 text-xs text-slate-500 dark:text-slate-400">Firebase에서 명단과 숙제 체크를 불러옵니다.</p></div><select id="gradeFilter" class="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-2.5 text-xs font-bold"><option value="all">전체 학년</option></select></div>
@@ -88,6 +88,22 @@
     function setSync(label, cls){ el('syncBadge').textContent=label; el('syncBadge').className=`rounded-full border px-3 py-1.5 text-xs font-bold ${cls}`; }
     function setRoster(data, subscribeFn){ const normalized={}; grades.forEach(g=>normalized[g]=Array.isArray(data?.[g])?data[g]:[]); state.roster=normalized; fillGradeFilter(); if(typeof subscribeFn==='function')subscribeFn(); render(); }
     function stopStudentListeners(){ state.listeners.forEach(unsub=>{ try{unsub();}catch(e){} }); state.listeners=[]; }
+
+    function parseRecordKey(rawKey, recVal) {
+      const valObj = (recVal && typeof recVal === 'object') ? recVal : {};
+      let grade = String(valObj.grade || valObj.className || '').trim();
+      let student = String(valObj.student || valObj.name || '').trim();
+      const parts = String(rawKey || '').split(/[|_]/).map(s => s.trim()).filter(Boolean);
+      if (!grade && parts.length >= 2 && grades.includes(parts[0])) {
+        grade = parts[0];
+        student = student || parts.slice(1).join('_');
+      } else if (!student) {
+        student = String(rawKey || '').trim();
+      }
+      if (!grade) grade = '미분류';
+      return { grade, student, record: valObj };
+    }
+
     function getHomework(grade,student){
       const key=`${grade}|${student}`;
       if(isSecondary(grade)){
@@ -97,19 +113,49 @@
       const items=state.assignments[grade]||[], data=state.progress[key]||{}, dow=new Date(`${state.selectedDate}T12:00:00Z`).getUTCDay(), dayKey=dayKeys[(dow+1)%7];
       return items.map((text,index)=>({label:`${index+1}번`,text,done:!!data[`${dayKey}_${index}`]}));
     }
+
     function getStudents(){
       const result=[];
-      grades.forEach(grade=>(state.roster[grade]||[]).forEach(student=>{
-        const items=getHomework(grade,student);
-        if(!items.length) return;
-        const done=items.filter(i=>i.done).length;
-        const record=state.records[`${grade}|${student}`];
-        const historical=state.selectedDate<localDateKey(new Date());
-        const isLate= timeIsPastDeadline(state.selectedDate);
-        if(record || (!historical&&isLate&&!done)) result.push({grade,student,items,done,total:items.length,record});
+      const seen = new Set();
+
+      // 1. homeworkNonCompliance/{date}.students 에 기록된 학생을 우선 반영 (포털 뱃지와 동일 기준)
+      Object.entries(state.records || {}).forEach(([rawKey, recVal]) => {
+        const { grade, student, record } = parseRecordKey(rawKey, recVal);
+        if (!student) return;
+        const dedupeKey = `${grade}|${student}`;
+        if (seen.has(dedupeKey)) return;
+        seen.add(dedupeKey);
+        const items = grades.includes(grade) ? getHomework(grade, student) : [];
+        const done = items.filter(i => i.done).length;
+        result.push({
+          grade,
+          student,
+          items,
+          done,
+          total: items.length,
+          record,
+          fromRecord: true
+        });
+      });
+
+      // 2. 명단/숙제 기준 추가 판정 (기록 문서가 비어 있거나 누락된 경우 보완)
+      const historical = state.selectedDate < localDateKey(new Date());
+      const isLate = timeIsPastDeadline(state.selectedDate);
+      grades.forEach(grade => (state.roster[grade] || []).forEach(student => {
+        const dedupeKey = `${grade}|${student}`;
+        if (seen.has(dedupeKey)) return;
+        const items = getHomework(grade, student);
+        if (!items.length) return;
+        const done = items.filter(i => i.done).length;
+        if (!historical && isLate && !done) {
+          seen.add(dedupeKey);
+          result.push({ grade, student, items, done, total: items.length, record: null, fromRecord: false });
+        }
       }));
+
       return result;
     }
+
     function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
     function render(){
       const date=new Date(`${state.selectedDate}T12:00:00Z`), late=timeIsPastDeadline(state.selectedDate);
@@ -117,13 +163,13 @@
       const list=getStudents(); el('missCount').textContent=String(list.length);
       el('listCaption').textContent=`${date.getFullYear()}년 ${date.getMonth()+1}월 ${date.getDate()}일 (${dayKo[date.getDay()]}) · ${state.selectedDate<localDateKey(new Date())?'저장된 확정 기록':late?'마감 후 미이행 기록':'현재 완료 표시 0개인 학생 미리보기'}`;
       const filter=el('gradeFilter').value; const filtered=list.filter(s=>filter==='all'||s.grade===filter);
-      el('studentList').innerHTML=filtered.length?filtered.map(s=>`<article class="rounded-2xl border ${late?'border-rose-200 dark:border-rose-900/70 bg-rose-50/60 dark:bg-rose-950/30':'border-amber-200 dark:border-amber-900/70 bg-amber-50/50 dark:bg-amber-950/25'} p-4"><div class="flex items-start justify-between gap-3"><div><span class="rounded-full bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">${esc(s.grade)}</span><h3 class="mt-2 text-lg font-black text-slate-900 dark:text-white">${esc(s.student)}</h3><p class="mt-1 text-xs text-slate-600 dark:text-slate-300">완료 ${s.done}/${s.total} · ${late?'숙제 미이행':'마감 전 미리보기'}</p></div><button data-detail="${esc(s.grade)}|${esc(s.student)}" class="shrink-0 rounded-xl bg-slate-900 dark:bg-indigo-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-slate-700 dark:hover:bg-indigo-500">상세 보기 →</button></div></article>`).join(''):`<div class="col-span-full rounded-xl bg-slate-50 dark:bg-slate-900/70 p-8 text-center"><p class="font-bold text-slate-700 dark:text-slate-200">${late?'미이행 학생이 없습니다.':'오늘 등록된 숙제 중 미완료 학생이 없습니다.'}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">숙제가 배정되지 않은 학년은 판정에서 제외됩니다.</p></div>`;
+      el('studentList').innerHTML=filtered.length?filtered.map(s=>`<article class="rounded-2xl border ${late?'border-rose-200 dark:border-rose-900/70 bg-rose-50/60 dark:bg-rose-950/30':'border-amber-200 dark:border-amber-900/70 bg-amber-50/50 dark:bg-amber-950/25'} p-4"><div class="flex items-start justify-between gap-3"><div><span class="rounded-full bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">${esc(s.grade)}</span><h3 class="mt-2 text-lg font-black text-slate-900 dark:text-white">${esc(s.student)}</h3><p class="mt-1 text-xs text-slate-600 dark:text-slate-300">${s.total ? `완료 ${s.done}/${s.total} · ` : ''}${late?'숙제 미이행':'마감 전 미리보기'}</p></div><button data-detail="${esc(s.grade)}|${esc(s.student)}" class="shrink-0 rounded-xl bg-slate-900 dark:bg-indigo-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-slate-700 dark:hover:bg-indigo-500">상세 보기 →</button></div></article>`).join(''):`<div class="col-span-full rounded-xl bg-slate-50 dark:bg-slate-900/70 p-8 text-center"><p class="font-bold text-slate-700 dark:text-slate-200">${late?'미이행 학생이 없습니다.':'오늘 등록된 숙제 중 미완료 학생이 없습니다.'}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">숙제가 배정되지 않은 학년은 판정에서 제외됩니다.</p></div>`;
       el('studentList').querySelectorAll('[data-detail]').forEach(btn=>btn.addEventListener('click',()=>openDetail(btn.dataset.detail)));
     }
     function openDetail(key){
       const [grade,student]=key.split('|'), entry=getStudents().find(s=>s.grade===grade&&s.student===student);if(!entry)return;
-      el('detailGrade').textContent=`${grade} · ${state.selectedDate}`;el('detailName').textContent=student;el('detailMeta').textContent=`완료 ${entry.done}/${entry.total} · 11PM 기준 미이행 기록`;
-      el('detailItems').innerHTML=entry.items.map(i=>`<div class="rounded-xl border ${i.done?'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/35':'border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/35'} p-3"><div class="flex justify-between gap-3"><span class="text-xs font-extrabold">${esc(i.label)}</span><span class="text-xs font-black ${i.done?'text-emerald-700 dark:text-emerald-300':'text-rose-700 dark:text-rose-300'}">${i.done?'O 완료':'X 미완료'}</span></div><p class="mt-1 whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-200">${esc(i.text)||'<span class="text-slate-400">내용 없음</span>'}</p></div>`).join('');
+      el('detailGrade').textContent=`${grade} · ${state.selectedDate}`;el('detailName').textContent=student;el('detailMeta').textContent=entry.total?`완료 ${entry.done}/${entry.total} · 11PM 기준 미이행 기록`:'11PM 기준 미이행 기록 (숙제 상세 항목 없음)';
+      el('detailItems').innerHTML=entry.items.length?entry.items.map(i=>`<div class="rounded-xl border ${i.done?'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/35':'border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/35'} p-3"><div class="flex justify-between gap-3"><span class="text-xs font-extrabold">${esc(i.label)}</span><span class="text-xs font-black ${i.done?'text-emerald-700 dark:text-emerald-300':'text-rose-700 dark:text-rose-300'}">${i.done?'O 완료':'X 미완료'}</span></div><p class="mt-1 whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-200">${esc(i.text)||'<span class="text-slate-400">내용 없음</span>'}</p></div>`).join(''):`<div class="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/35 p-3 text-xs text-rose-700 dark:text-rose-300">homeworkNonCompliance/${esc(state.selectedDate)} 문서에 미이행 대상으로 기록된 학생입니다.</div>`;
       el('messageText').value=`${student} 학생, 안녕하세요. 오늘(${state.selectedDate}) 숙제 완료 표시가 확인되지 않았어요. 숙제를 마쳤다면 체크해 주고, 어려움이 있었다면 선생님께 알려주세요. 내일부터는 숙제를 잊지 않고 챙겨 봅시다!`;
       el('copyStatus').textContent='';el('detailModal').classList.remove('hidden');
     }
@@ -158,6 +204,17 @@
         function subscribeStudentData() {
           stopStudentListeners(); state.assignments={}; state.progress={}; state.self={};
           const selected=state.selectedDate, sat=weekSatKey(selected), dow=new Date(`${selected}T12:00:00Z`).getUTCDay(), dayKey=dayKeys[(dow+1)%7];
+
+          // 1. homeworkNonCompliance/{selected} 문서 구독을 학생 명단 유무와 무관하게 최우선 연결
+          const recordRef=doc(db,'homeworkNonCompliance',selected);
+          state.listeners.push(onSnapshot(recordRef,snap=>{
+            const data=snap.exists()?snap.data():{};
+            state.records=(data&&typeof data.students==='object'&&data.students!==null)?data.students:{};
+            state.finalized=data.finalized===true;
+            render();
+          },()=>{}));
+
+          // 2. 명단/과제/진도 구독
           const classes=grades.filter(g=>state.roster[g].length);
           classes.forEach(grade=>{
             const students=state.roster[grade];
@@ -171,8 +228,6 @@
               state.listeners.push(onSnapshot(ref,snap=>{const key=`${grade}|${student}`;state[isSecondary(grade)?'self':'progress'][key]=snap.exists()?snap.data():{};render();},()=>setSync('동기화 오류','bg-rose-100 border-rose-300 text-rose-700')));
             });
           });
-          const recordRef=doc(db,'homeworkNonCompliance',selected);
-          state.listeners.push(onSnapshot(recordRef,snap=>{const data=snap.exists()?snap.data():{};state.records=(data&&typeof data.students==='object'&&data.students!==null)?data.students:{};state.finalized=data.finalized===true;render();},()=>{}));
           setSync('Firebase 실시간 연결','bg-emerald-100 border-emerald-300 text-emerald-800');
         }
         subscribeStudentDataFn = subscribeStudentData;
